@@ -136,7 +136,12 @@ public final class ReplayDecisionTaskHandler implements DecisionTaskHandler {
       PollForDecisionTaskResponse decisionTask, VersionMismatchError e) {
     options
         .getMetricsScope()
-        .tagged(ImmutableMap.of(MetricsTag.VERSION_MISMATCH_TYPE, e.getType().getTagValue()))
+        .tagged(
+            ImmutableMap.of(
+                MetricsTag.VERSION_MISMATCH_TYPE,
+                e.getType().getTagValue(),
+                MetricsTag.WORKFLOW_TYPE,
+                decisionTask.getWorkflowType().getName()))
         .counter(MetricsType.DECISION_TASK_VERSION_MISMATCH_COUNTER)
         .inc(1);
 

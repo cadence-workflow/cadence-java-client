@@ -54,6 +54,9 @@ import org.junit.Test;
 
 public class ReplayDeciderTaskHandlerTests {
 
+  // Workflow type of the tasks HistoryUtils generates.
+  private static final String WORKFLOW = "workflowType";
+
   @Test
   public void ifStickyExecutionAttributesAreNotSetThenWorkflowsAreNotCached() throws Throwable {
     // Arrange
@@ -178,7 +181,8 @@ public class ReplayDeciderTaskHandlerTests {
     verify(reporter, times(1))
         .reportCounter(
             MetricsType.DECISION_TASK_VERSION_MISMATCH_COUNTER,
-            ImmutableMap.of(MetricsTag.VERSION_MISMATCH_TYPE, "toonew"),
+            ImmutableMap.of(
+                MetricsTag.VERSION_MISMATCH_TYPE, "toonew", MetricsTag.WORKFLOW_TYPE, WORKFLOW),
             1);
   }
 
@@ -216,7 +220,11 @@ public class ReplayDeciderTaskHandlerTests {
     verify(reporter, times(1))
         .reportCounter(
             MetricsType.DECISION_TASK_VERSION_MISMATCH_COUNTER,
-            ImmutableMap.of(MetricsTag.VERSION_MISMATCH_TYPE, error.getType().getTagValue()),
+            ImmutableMap.of(
+                MetricsTag.VERSION_MISMATCH_TYPE,
+                error.getType().getTagValue(),
+                MetricsTag.WORKFLOW_TYPE,
+                WORKFLOW),
             1);
     verify(reporter, never())
         .reportCounter(eq(MetricsType.DECISION_EXECUTION_FAILED_COUNTER), any(), anyLong());
