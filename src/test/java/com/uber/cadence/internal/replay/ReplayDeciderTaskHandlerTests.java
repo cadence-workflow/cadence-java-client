@@ -23,6 +23,8 @@ import static com.uber.cadence.worker.NonDeterministicWorkflowPolicy.FailWorkflo
 import static junit.framework.TestCase.assertEquals;
 import static junit.framework.TestCase.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -136,56 +138,61 @@ public class ReplayDeciderTaskHandlerTests {
 
   @Test
   public void versionTooNewFailsDecisionTaskAndIsReportedSeparately() throws Throwable {
-    assertVersionMismatchReported(BlockWorkflow, VersionMismatchError.Type.TOO_NEW);
+    assertVersionMismatchReported(
+        BlockWorkflow, new VersionMismatchError(VersionMismatchError.Type.TOO_NEW, "c", 2, 0, 1));
   }
 
   @Test
   public void versionTooOldFailsDecisionTaskAndIsReportedSeparately() throws Throwable {
-    assertVersionMismatchReported(BlockWorkflow, VersionMismatchError.Type.TOO_OLD);
+    assertVersionMismatchReported(
+        BlockWorkflow, new VersionMismatchError(VersionMismatchError.Type.TOO_OLD, "c", 0, 1, 2));
   }
 
   @Test
   public void versionMismatchDoesNotFailWorkflowUnderFailWorkflowPolicy() throws Throwable {
     // A version mismatch is not non-determinism, so FailWorkflow must not fail the workflow.
-    assertVersionMismatchReported(FailWorkflow, VersionMismatchError.Type.TOO_NEW);
+    assertVersionMismatchReported(
+        FailWorkflow, new VersionMismatchError(VersionMismatchError.Type.TOO_NEW, "c", 2, 0, 1));
+  }
+
+  @Test
+  public void versionMismatchOnLaterAttemptIsRethrownAndReportedOnce() throws Throwable {
+    // On attempt > 0 the handler rethrows so the task times out instead of spinning; the worker
+    // relies on it being the VersionMismatchError itself, already counted by the handler.
+    StatsReporter reporter = mock(StatsReporter.class);
+    Scope scope = newScope(reporter);
+    VersionMismatchError error =
+        new VersionMismatchError(VersionMismatchError.Type.TOO_NEW, "c", 2, 0, 1);
+    DecisionTaskHandler taskHandler = newHandler(BlockWorkflow, scope, error);
+    PollForDecisionTaskResponse task = HistoryUtils.generateDecisionTaskWithInitialHistory();
+    task.setAttempt(1);
+
+    try {
+      taskHandler.handleDecisionTask(task);
+      fail("expected VersionMismatchError");
+    } catch (VersionMismatchError e) {
+      assertSame(error, e);
+    }
+
+    scope.close();
+    verify(reporter, times(1))
+        .reportCounter(
+            MetricsType.DECISION_TASK_VERSION_MISMATCH_COUNTER,
+            ImmutableMap.of(MetricsTag.VERSION_MISMATCH_TYPE, "toonew"),
+            1);
   }
 
   @Test
   public void otherErrorsAreStillReportedAsDecisionExecutionFailures() throws Throwable {
-    // Arrange
     StatsReporter reporter = mock(StatsReporter.class);
-    Scope scope =
-        new RootScopeBuilder()
-            .reporter(reporter)
-            .reportEvery(com.uber.m3.util.Duration.ofMillis(10));
-    ReplayWorkflow mockWorkflow = mock(ReplayWorkflow.class);
-    ReplayWorkflowFactory mockFactory = mock(ReplayWorkflowFactory.class);
-    when(mockFactory.getWorkflow(any())).thenReturn(mockWorkflow);
-    when(mockWorkflow.getWorkflowImplementationOptions())
-        .thenReturn(
-            new WorkflowImplementationOptions.Builder()
-                .setNonDeterministicWorkflowPolicy(BlockWorkflow)
-                .build());
-    when(mockWorkflow.eventLoop()).thenThrow(new Error("simulated"));
+    Scope scope = newScope(reporter);
+    DecisionTaskHandler taskHandler = newHandler(BlockWorkflow, scope, new Error("simulated"));
 
-    DecisionTaskHandler taskHandler =
-        new ReplayDecisionTaskHandler(
-            "domain",
-            mockFactory,
-            new DeciderCache(10, NoopScope.getInstance()),
-            SingleWorkerOptions.newBuilder().setMetricsScope(scope).build(),
-            null,
-            Duration.ofSeconds(5),
-            new TestWorkflowService(),
-            null);
-
-    // Act
     DecisionTaskHandler.Result result =
         taskHandler.handleDecisionTask(HistoryUtils.generateDecisionTaskWithInitialHistory());
 
-    // Assert
     assertNotNull(result.getTaskFailed());
-    Thread.sleep(200);
+    scope.close();
     verify(reporter, times(1))
         .reportCounter(eq(MetricsType.DECISION_EXECUTION_FAILED_COUNTER), any(), eq(1L));
     verify(reporter, never())
@@ -193,13 +200,40 @@ public class ReplayDeciderTaskHandlerTests {
   }
 
   private void assertVersionMismatchReported(
-      NonDeterministicWorkflowPolicy policy, VersionMismatchError.Type type) throws Throwable {
-    // Arrange
+      NonDeterministicWorkflowPolicy policy, VersionMismatchError error) throws Throwable {
     StatsReporter reporter = mock(StatsReporter.class);
-    Scope scope =
-        new RootScopeBuilder()
-            .reporter(reporter)
-            .reportEvery(com.uber.m3.util.Duration.ofMillis(10));
+    Scope scope = newScope(reporter);
+    DecisionTaskHandler taskHandler = newHandler(policy, scope, error);
+
+    DecisionTaskHandler.Result result =
+        taskHandler.handleDecisionTask(HistoryUtils.generateDecisionTaskWithInitialHistory());
+
+    // The decision task fails so it is retried; the workflow is not completed or failed.
+    assertNull(result.getTaskCompleted());
+    assertNotNull(result.getTaskFailed());
+
+    scope.close();
+    verify(reporter, times(1))
+        .reportCounter(
+            MetricsType.DECISION_TASK_VERSION_MISMATCH_COUNTER,
+            ImmutableMap.of(MetricsTag.VERSION_MISMATCH_TYPE, error.getType().getTagValue()),
+            1);
+    verify(reporter, never())
+        .reportCounter(eq(MetricsType.DECISION_EXECUTION_FAILED_COUNTER), any(), anyLong());
+    verify(reporter, never())
+        .reportCounter(eq(MetricsType.DECISION_TASK_ERROR_COUNTER), any(), anyLong());
+  }
+
+  // Closing the scope reports its metrics synchronously, so tests close it and then verify,
+  // instead of sleeping until a periodic report runs.
+  private static Scope newScope(StatsReporter reporter) {
+    return new RootScopeBuilder()
+        .reporter(reporter)
+        .reportEvery(com.uber.m3.util.Duration.ofSeconds(60));
+  }
+
+  private static DecisionTaskHandler newHandler(
+      NonDeterministicWorkflowPolicy policy, Scope scope, Throwable toThrow) throws Throwable {
     ReplayWorkflow mockWorkflow = mock(ReplayWorkflow.class);
     ReplayWorkflowFactory mockFactory = mock(ReplayWorkflowFactory.class);
     when(mockFactory.getWorkflow(any())).thenReturn(mockWorkflow);
@@ -208,38 +242,16 @@ public class ReplayDeciderTaskHandlerTests {
             new WorkflowImplementationOptions.Builder()
                 .setNonDeterministicWorkflowPolicy(policy)
                 .build());
-    when(mockWorkflow.eventLoop()).thenThrow(new VersionMismatchError(type, "change1", 2, 0, 1));
-
-    DecisionTaskHandler taskHandler =
-        new ReplayDecisionTaskHandler(
-            "domain",
-            mockFactory,
-            new DeciderCache(10, NoopScope.getInstance()),
-            SingleWorkerOptions.newBuilder().setMetricsScope(scope).build(),
-            null,
-            Duration.ofSeconds(5),
-            new TestWorkflowService(),
-            null);
-
-    // Act
-    DecisionTaskHandler.Result result =
-        taskHandler.handleDecisionTask(HistoryUtils.generateDecisionTaskWithInitialHistory());
-
-    // Assert: the decision task fails so it is retried; the workflow is not completed or failed.
-    assertNull(result.getTaskCompleted());
-    assertNotNull(result.getTaskFailed());
-
-    // Wait for reporter
-    Thread.sleep(200);
-    verify(reporter, times(1))
-        .reportCounter(
-            MetricsType.DECISION_TASK_VERSION_MISMATCH_COUNTER,
-            ImmutableMap.of(MetricsTag.VERSION_MISMATCH_TYPE, type.getTagValue()),
-            1);
-    verify(reporter, never())
-        .reportCounter(eq(MetricsType.DECISION_EXECUTION_FAILED_COUNTER), any(), anyLong());
-    verify(reporter, never())
-        .reportCounter(eq(MetricsType.DECISION_TASK_ERROR_COUNTER), any(), anyLong());
+    when(mockWorkflow.eventLoop()).thenThrow(toThrow);
+    return new ReplayDecisionTaskHandler(
+        "domain",
+        mockFactory,
+        new DeciderCache(10, NoopScope.getInstance()),
+        SingleWorkerOptions.newBuilder().setMetricsScope(scope).build(),
+        null,
+        Duration.ofSeconds(5),
+        new TestWorkflowService(),
+        null);
   }
 
   private ReplayWorkflowFactory setUpMockWorkflowFactory() throws Throwable {
