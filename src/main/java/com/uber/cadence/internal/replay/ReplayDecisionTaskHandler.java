@@ -153,8 +153,10 @@ public final class ReplayDecisionTaskHandler implements DecisionTaskHandler {
             + ": "
             + e.getMessage();
     if (e.getType() == VersionMismatchError.Type.TOO_NEW) {
-      log.warn(message);
-    } else {
+      if (log.isWarnEnabled()) {
+        log.warn(message);
+      }
+    } else if (log.isErrorEnabled()) {
       log.error(message, e);
     }
   }
