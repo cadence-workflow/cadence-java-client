@@ -395,6 +395,17 @@ public final class ClockDecisionContext {
   }
 
   private void validateVersion(String changeID, int version, int minSupported, int maxSupported) {
+    // TODO: DEFAULT_VERSION (-1) should not skip this check. Workflow.getVersion documents that
+    // raising minSupported above Workflow.DEFAULT_VERSION must fail an execution still on the
+    // default version, and the Go client does that: on replay with no marker it uses DefaultVersion
+    // and then validates it, so -1 with minSupported > -1 is a too-old mismatch.
+    //
+    // This early return is pre-existing (added in #463 so a replay and the following call return
+    // the same -1). It means TOO_OLD can never fire for the default version. The same hole is at
+    // lines 388-391, where a missing marker returns DEFAULT_VERSION before validateVersion runs.
+    // Out of scope here, but this PR does not detect the too-old case Go reports.
+    // Address after https://github.com/cadence-workflow/cadence-java-client/issues/1127 is
+    // resolved
     if (version == WorkflowInternal.DEFAULT_VERSION) {
       return;
     }
