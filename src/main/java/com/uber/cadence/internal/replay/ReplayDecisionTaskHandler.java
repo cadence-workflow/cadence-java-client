@@ -87,13 +87,14 @@ public final class ReplayDecisionTaskHandler implements DecisionTaskHandler {
     try {
       return handleDecisionTaskImpl(decisionTask);
     } catch (Throwable e) {
+      // The decision execution failed either way, so existing execution-failure alerts keep
+      // firing, as in the Go client.
+      options.getMetricsScope().counter(MetricsType.DECISION_EXECUTION_FAILED_COUNTER).inc(1);
       boolean isVersionMismatch = e instanceof VersionMismatchError;
       if (isVersionMismatch) {
         // Reported apart from other failures so that rolling deployments do not look like
         // workflow crashes. The decision task still fails and is retried as before.
         reportVersionMismatch(decisionTask, (VersionMismatchError) e);
-      } else {
-        options.getMetricsScope().counter(MetricsType.DECISION_EXECUTION_FAILED_COUNTER).inc(1);
       }
       // Only fail decision on first attempt, subsequent failure on the same decision task will
       // timeout. This is to avoid spin on the failed decision task.

@@ -226,8 +226,9 @@ public class ReplayDeciderTaskHandlerTests {
                 MetricsTag.WORKFLOW_TYPE,
                 WORKFLOW),
             1);
-    verify(reporter, never())
-        .reportCounter(eq(MetricsType.DECISION_EXECUTION_FAILED_COUNTER), any(), anyLong());
+    // The decision execution still failed, as in the Go client.
+    verify(reporter, times(1))
+        .reportCounter(eq(MetricsType.DECISION_EXECUTION_FAILED_COUNTER), any(), eq(1L));
     verify(reporter, never())
         .reportCounter(eq(MetricsType.DECISION_TASK_ERROR_COUNTER), any(), anyLong());
   }
