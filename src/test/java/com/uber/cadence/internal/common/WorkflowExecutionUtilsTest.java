@@ -228,7 +228,9 @@ public class WorkflowExecutionUtilsTest {
             TimeUnit.MILLISECONDS);
 
     assertArrayEquals(EXPECTED_RESULT, result);
-    verify(mockService).GetWorkflowExecutionHistoryWithTimeout(any(), eq(800L));
+    verify(mockService)
+        .GetWorkflowExecutionHistoryWithTimeout(
+            any(), longThat(pollTimeout -> pollTimeout > 0 && pollTimeout <= 800));
   }
 
   @Test
@@ -479,6 +481,26 @@ public class WorkflowExecutionUtilsTest {
   }
 
   @Test
+  public void testGetWorkflowExecutionResult_ContinueAsNewBelowMinimumBudgetExpires()
+      throws Exception {
+    List<Long> pollTimeouts =
+        mockSyncPolls(FIRST_POLL_MILLIS, createResponseWithEvent(createContinuedAsNewEvent()));
+
+    try {
+      WorkflowExecutionUtils.getWorkflowExecutionResult(
+          mockService,
+          "testDomain",
+          workflowExecution,
+          Optional.empty(),
+          FIRST_POLL_MILLIS + 50,
+          TimeUnit.MILLISECONDS);
+      fail("Expected TimeoutException");
+    } catch (TimeoutException expected) {
+      assertEquals(1, pollTimeouts.size());
+    }
+  }
+
+  @Test
   public void testGetWorkflowExecutionResult_LateCloseEventIsReturned() throws Exception {
     mockSyncPolls(FIRST_POLL_MILLIS, createResponseWithEvent(createCompletedEvent()));
 
@@ -551,11 +573,15 @@ public class WorkflowExecutionUtilsTest {
 
   private void assertRemainingTimeoutCarriedOver(List<Long> pollTimeouts, long timeoutMillis) {
     assertEquals(2, pollTimeouts.size());
-    assertEquals(timeoutMillis, (long) pollTimeouts.get(0));
+    long firstPollTimeout = pollTimeouts.get(0);
     long secondPollTimeout = pollTimeouts.get(1);
+    // The first poll gets the whole timeout, less the little time spent before sending it.
+    assertTrue(
+        "Unexpected first timeout: " + firstPollTimeout,
+        firstPollTimeout > timeoutMillis - FIRST_POLL_MILLIS && firstPollTimeout <= timeoutMillis);
     assertTrue(
         "Unexpected remaining timeout: " + secondPollTimeout,
-        secondPollTimeout > 0 && secondPollTimeout < timeoutMillis);
+        secondPollTimeout > 0 && secondPollTimeout < firstPollTimeout);
   }
 
   private void assertFailsWithTimeoutException(CompletableFuture<byte[]> result) throws Exception {
