@@ -83,6 +83,10 @@ public class WorkflowExecutionUtils {
   // Wait period for passive cluster to retry getting workflow result in case of replication delay.
   private static final long ENTITY_NOT_EXIST_RETRY_WAIT_MILLIS = 500;
 
+  // The server rejects a long poll that arrives with less than 50ms left and ends it 50ms before
+  // the RPC deadline, so a re-poll with a smaller remaining budget cannot succeed.
+  private static final long MIN_REMAINING_POLL_MILLIS = 100;
+
   /**
    * Returns result of a workflow instance execution or throws an exception if workflow did not
    * complete successfully.
@@ -174,16 +178,9 @@ public class WorkflowExecutionUtils {
     long start = System.currentTimeMillis();
     HistoryEvent event;
     do {
-      if (timeout != 0 && System.currentTimeMillis() - start > unit.toMillis(timeout)) {
-        throw new TimeoutException(
-            "WorkflowId="
-                + workflowExecution.getWorkflowId()
-                + ", runId="
-                + workflowExecution.getRunId()
-                + ", timeout="
-                + timeout
-                + ", unit="
-                + unit);
+      long remainingMillis = unit.toMillis(timeout) - (System.currentTimeMillis() - start);
+      if (remainingMillis <= 0) {
+        throw newTimeoutException(workflowExecution, timeout, unit);
       }
 
       GetWorkflowExecutionHistoryRequest r = new GetWorkflowExecutionHistoryRequest();
@@ -193,21 +190,20 @@ public class WorkflowExecutionUtils {
       r.setNextPageToken(pageToken);
       r.setWaitForNewEvent(true);
       r.setSkipArchival(true);
-      RetryOptions retryOptions = getRetryOptionWithTimeout(timeout, unit);
+      RetryOptions retryOptions = getRetryOptionWithTimeout(remainingMillis, TimeUnit.MILLISECONDS);
       try {
         response =
             RpcRetryer.retryWithResult(
                 retryOptions,
-                () -> service.GetWorkflowExecutionHistoryWithTimeout(r, unit.toMillis(timeout)));
+                () -> service.GetWorkflowExecutionHistoryWithTimeout(r, remainingMillis));
       } catch (EntityNotExistsError e) {
         if (e.activeCluster != null
             && e.currentCluster != null
             && !e.activeCluster.equals(e.currentCluster)) {
           // Current cluster is passive cluster. Execution might not exist because of replication
           // lag. If we are still within timeout, wait for a little bit and retry.
-          if (timeout != 0
-              && System.currentTimeMillis() + ENTITY_NOT_EXIST_RETRY_WAIT_MILLIS - start
-                  > unit.toMillis(timeout)) {
+          if (System.currentTimeMillis() + ENTITY_NOT_EXIST_RETRY_WAIT_MILLIS - start
+              > unit.toMillis(timeout)) {
             throw e;
           }
 
@@ -232,19 +228,24 @@ public class WorkflowExecutionUtils {
         if (!isWorkflowExecutionCompletedEvent(event)) {
           throw new RuntimeException("Last history event is not completion event: " + event);
         }
-        // Workflow called continueAsNew. Start polling the new generation with new runId.
-        if (event.getEventType() == EventType.WorkflowExecutionContinuedAsNew) {
-          pageToken = null;
-          workflowExecution =
-              new WorkflowExecution()
-                  .setWorkflowId(workflowExecution.getWorkflowId())
-                  .setRunId(
-                      event
-                          .getWorkflowExecutionContinuedAsNewEventAttributes()
-                          .getNewExecutionRunId());
-          continue;
+        if (event.getEventType() != EventType.WorkflowExecutionContinuedAsNew) {
+          // A close event is returned even if the deadline has just passed.
+          break;
         }
-        break;
+        // Workflow called continueAsNew. Start polling the new generation with new runId.
+        pageToken = null;
+        workflowExecution =
+            new WorkflowExecution()
+                .setWorkflowId(workflowExecution.getWorkflowId())
+                .setRunId(
+                    event
+                        .getWorkflowExecutionContinuedAsNewEventAttributes()
+                        .getNewExecutionRunId());
+      }
+      // Empty poll or continue as new: poll again only if the server can still answer in time.
+      if (unit.toMillis(timeout) - (System.currentTimeMillis() - start)
+          < MIN_REMAINING_POLL_MILLIS) {
+        throw newTimeoutException(workflowExecution, timeout, unit);
       }
     } while (true);
     return event;
@@ -280,53 +281,60 @@ public class WorkflowExecutionUtils {
         getWorkflowExecutionHistoryAsync(service, request, timeout, unit);
     return response.thenComposeAsync(
         (r) -> {
-          long elapsedTime = System.currentTimeMillis() - start;
-          if (timeout != 0 && elapsedTime > unit.toMillis(timeout)) {
-            throw CheckedExceptionWrapper.wrap(
-                new TimeoutException(
-                    "WorkflowId="
-                        + workflowExecution.getWorkflowId()
-                        + ", runId="
-                        + workflowExecution.getRunId()
-                        + ", timeout="
-                        + timeout
-                        + ", unit="
-                        + unit));
-          }
           History history = r.getHistory();
-          if (history == null || history.getEvents().size() == 0) {
-            // Empty poll returned
-            return getInstanceCloseEventAsync(
-                service, domain, workflowExecution, pageToken, timeout - elapsedTime, unit);
-          }
-          HistoryEvent event = history.getEvents().get(0);
-          if (!isWorkflowExecutionCompletedEvent(event)) {
-            throw new RuntimeException("Last history event is not completion event: " + event);
-          }
-          // Workflow called continueAsNew. Start polling the new generation with new runId.
-          if (event.getEventType() == EventType.WorkflowExecutionContinuedAsNew) {
-            WorkflowExecution nextWorkflowExecution =
+          WorkflowExecution nextWorkflowExecution = workflowExecution;
+          byte[] nextPageToken = pageToken;
+          if (history != null && history.getEvents().size() > 0) {
+            HistoryEvent event = history.getEvents().get(0);
+            if (!isWorkflowExecutionCompletedEvent(event)) {
+              throw new RuntimeException("Last history event is not completion event: " + event);
+            }
+            if (event.getEventType() != EventType.WorkflowExecutionContinuedAsNew) {
+              // A close event is returned even if the deadline has just passed.
+              return CompletableFuture.completedFuture(event);
+            }
+            // Workflow called continueAsNew. Start polling the new generation with new runId.
+            nextWorkflowExecution =
                 new WorkflowExecution()
                     .setWorkflowId(workflowExecution.getWorkflowId())
                     .setRunId(
                         event
                             .getWorkflowExecutionContinuedAsNewEventAttributes()
                             .getNewExecutionRunId());
-            return getInstanceCloseEventAsync(
-                service,
-                domain,
-                nextWorkflowExecution,
-                r.getNextPageToken(),
-                timeout - elapsedTime,
-                unit);
+            nextPageToken = r.getNextPageToken();
           }
-          return CompletableFuture.completedFuture(event);
+          // Empty poll or continue as new: poll again only if the server can still answer in time.
+          long remainingMillis = unit.toMillis(timeout) - (System.currentTimeMillis() - start);
+          if (remainingMillis < MIN_REMAINING_POLL_MILLIS) {
+            throw CheckedExceptionWrapper.wrap(
+                newTimeoutException(workflowExecution, timeout, unit));
+          }
+          return getInstanceCloseEventAsync(
+              service,
+              domain,
+              nextWorkflowExecution,
+              nextPageToken,
+              remainingMillis,
+              TimeUnit.MILLISECONDS);
         });
+  }
+
+  private static TimeoutException newTimeoutException(
+      WorkflowExecution workflowExecution, long timeout, TimeUnit unit) {
+    return new TimeoutException(
+        "WorkflowId="
+            + workflowExecution.getWorkflowId()
+            + ", runId="
+            + workflowExecution.getRunId()
+            + ", timeout="
+            + timeout
+            + ", unit="
+            + unit);
   }
 
   private static RetryOptions getRetryOptionWithTimeout(long timeout, TimeUnit unit) {
     return new RetryOptions.Builder(RpcRetryer.DEFAULT_RPC_RETRY_OPTIONS)
-        .setExpiration(Duration.ofSeconds(unit.toSeconds(timeout)))
+        .setExpiration(Duration.ofNanos(unit.toNanos(timeout)))
         .build();
   }
 
