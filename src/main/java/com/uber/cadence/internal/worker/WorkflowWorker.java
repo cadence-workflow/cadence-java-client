@@ -28,6 +28,7 @@ import com.uber.cadence.internal.metrics.HistogramBuckets;
 import com.uber.cadence.internal.metrics.MetricsEmit;
 import com.uber.cadence.internal.metrics.MetricsTag;
 import com.uber.cadence.internal.metrics.MetricsType;
+import com.uber.cadence.internal.replay.VersionMismatchError;
 import com.uber.cadence.internal.worker.LocallyDispatchedActivityWorker.Task;
 import com.uber.cadence.serviceclient.IWorkflowService;
 import com.uber.m3.tally.Scope;
@@ -222,7 +223,16 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
                 metricsScope,
                 MetricsType.DECISION_EXECUTION_LATENCY,
                 HistogramBuckets.DEFAULT_1MS_100S);
-        DecisionTaskHandler.Result handlerResponse = handler.handleDecisionTask(response);
+        DecisionTaskHandler.Result handlerResponse;
+        try {
+          handlerResponse = handler.handleDecisionTask(response);
+        } catch (VersionMismatchError e) {
+          // Only reaches here on attempt > 0: the decision task handler has already recorded the
+          // metric and the log, and rethrows so the task times out instead of spinning. Rethrowing
+          // further would make the poller log it as an uncaught Error on every retry, so stop
+          // here. No reply is sent, so the task still times out and is retried.
+          return;
+        }
         sw.stop();
 
         sw =
