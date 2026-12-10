@@ -15,3 +15,4 @@ src/main/idls/*
 .project
 .settings
 .vscode
+CLAUDE.local.md
