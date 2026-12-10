@@ -17,12 +17,17 @@
 
 package com.uber.cadence.internal.sync;
 
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import com.uber.cadence.Memo;
 import com.uber.cadence.SearchAttributes;
+import com.uber.cadence.WorkflowExecutionStartedEventAttributes;
 import com.uber.cadence.converter.JsonDataConverter;
 import com.uber.cadence.internal.common.InternalUtils;
 import com.uber.cadence.internal.replay.DecisionContext;
@@ -63,5 +68,29 @@ public class SyncDecisionContextTest {
   public void testUpsertSearchAttributesException() throws Throwable {
     Map<String, Object> attr = new HashMap<>();
     context.upsertSearchAttributes(attr);
+  }
+
+  @Test
+  public void testWorkflowInfoGetMemoReturnsMemoFromStartedEvent() {
+    Memo memo = new Memo();
+    when(mockDecisionContext.getWorkflowExecutionStartedEventAttributes())
+        .thenReturn(new WorkflowExecutionStartedEventAttributes().setMemo(memo));
+
+    assertSame(memo, new WorkflowInfoImpl(mockDecisionContext).getMemo());
+  }
+
+  @Test
+  public void testWorkflowInfoGetMemoIsNullWhenStartedEventHasNoMemo() {
+    when(mockDecisionContext.getWorkflowExecutionStartedEventAttributes())
+        .thenReturn(new WorkflowExecutionStartedEventAttributes());
+
+    assertNull(new WorkflowInfoImpl(mockDecisionContext).getMemo());
+  }
+
+  @Test
+  public void testWorkflowInfoGetMemoIsNullWhenStartedEventIsMissing() {
+    when(mockDecisionContext.getWorkflowExecutionStartedEventAttributes()).thenReturn(null);
+
+    assertNull(new WorkflowInfoImpl(mockDecisionContext).getMemo());
   }
 }

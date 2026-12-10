@@ -17,6 +17,7 @@
 
 package com.uber.cadence.internal.sync;
 
+import com.uber.cadence.Memo;
 import com.uber.cadence.SearchAttributes;
 import com.uber.cadence.WorkflowExecution;
 import com.uber.cadence.WorkflowExecutionStartedEventAttributes;
@@ -88,5 +89,12 @@ final class WorkflowInfoImpl implements WorkflowInfo {
   @Override
   public DataConverter getDataConverter() {
     return context.getDataConverter();
+  }
+
+  @Override
+  public Memo getMemo() {
+    WorkflowExecutionStartedEventAttributes attributes =
+        context.getWorkflowExecutionStartedEventAttributes();
+    return attributes == null ? null : attributes.getMemo();
   }
 }

@@ -17,6 +17,7 @@
 
 package com.uber.cadence.workflow;
 
+import com.uber.cadence.Memo;
 import com.uber.cadence.SearchAttributes;
 import com.uber.cadence.WorkflowExecutionStartedEventAttributes;
 import com.uber.cadence.converter.DataConverter;
@@ -45,4 +46,6 @@ public interface WorkflowInfo {
   WorkflowExecutionStartedEventAttributes getWorkflowExecutionStartedEventAttributes();
 
   DataConverter getDataConverter();
+
+  Memo getMemo();
 }

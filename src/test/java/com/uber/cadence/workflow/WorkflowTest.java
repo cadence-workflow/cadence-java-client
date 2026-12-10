@@ -29,6 +29,7 @@ import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeTrue;
 
 import com.google.common.base.Strings;
+import com.google.common.reflect.TypeToken;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.uber.cadence.ActiveClusterSelectionPolicy;
 import com.uber.cadence.BadRequestError;
@@ -60,6 +61,7 @@ import com.uber.cadence.client.*;
 import com.uber.cadence.common.CronSchedule;
 import com.uber.cadence.common.MethodRetry;
 import com.uber.cadence.common.RetryOptions;
+import com.uber.cadence.converter.DataConverter;
 import com.uber.cadence.converter.JsonDataConverter;
 import com.uber.cadence.internal.common.WorkflowExecutionUtils;
 import com.uber.cadence.internal.sync.DeterministicRunnerTest;
@@ -1417,6 +1419,65 @@ public class WorkflowTest {
     String memoRetrieved =
         JsonDataConverter.getInstance().fromData(memoBytes, String.class, String.class);
     assertEquals(testMemoValue, memoRetrieved);
+  }
+
+  public interface TestMemoWorkflow {
+    @WorkflowMethod
+    String execute();
+  }
+
+  public static class TestMemoWorkflowImpl implements TestMemoWorkflow {
+    @Override
+    @SuppressWarnings("unchecked")
+    public String execute() {
+      WorkflowInfo info = Workflow.getWorkflowInfo();
+      Memo memo = info.getMemo();
+      DataConverter converter = info.getDataConverter();
+      assertNull(memo.getFields().get("missingKey"));
+      String string =
+          converter.fromData(memo.getFields().get("stringKey"), String.class, String.class);
+      Integer number =
+          converter.fromData(memo.getFields().get("intKey"), Integer.class, Integer.class);
+      List<String> list =
+          converter.fromData(
+              memo.getFields().get("listKey"),
+              List.class,
+              new TypeToken<List<String>>() {}.getType());
+      return string + "," + number + "," + list;
+    }
+  }
+
+  @Test
+  public void testMemoAccessibleInsideWorkflow() {
+    Map<String, Object> memo = new HashMap<>();
+    memo.put("stringKey", "testValue");
+    memo.put("intKey", 42);
+    memo.put("listKey", Arrays.asList("a", "b"));
+
+    startWorkerFor(TestMemoWorkflowImpl.class);
+    TestMemoWorkflow workflow =
+        workflowClient.newWorkflowStub(
+            TestMemoWorkflow.class, newWorkflowOptionsBuilder(taskList).setMemo(memo).build());
+    assertEquals("testValue,42,[a, b]", workflow.execute());
+  }
+
+  public static class TestNoMemoWorkflowImpl implements TestMemoWorkflow {
+    @Override
+    public String execute() {
+      WorkflowInfo info = Workflow.getWorkflowInfo();
+      Memo memo = info.getMemo();
+      boolean empty = memo == null || memo.getFields() == null || memo.getFields().isEmpty();
+      return String.valueOf(empty);
+    }
+  }
+
+  @Test
+  public void testMemoAbsentInsideWorkflow() {
+    startWorkerFor(TestNoMemoWorkflowImpl.class);
+    TestMemoWorkflow workflow =
+        workflowClient.newWorkflowStub(
+            TestMemoWorkflow.class, newWorkflowOptionsBuilder(taskList).build());
+    assertEquals("true", workflow.execute());
   }
 
   @Test
