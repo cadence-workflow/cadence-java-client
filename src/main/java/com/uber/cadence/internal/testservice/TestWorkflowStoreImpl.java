@@ -45,7 +45,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
-import java.util.concurrent.Future;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -146,10 +147,10 @@ class TestWorkflowStoreImpl implements TestWorkflowStore {
 
   private final Map<ExecutionId, HistoryStore> histories = new HashMap<>();
 
-  private final Map<TaskListId, TaskQueue<PollForActivityTaskResponse>> activityTaskLists =
+  private final Map<TaskListId, BlockingQueue<PollForActivityTaskResponse>> activityTaskLists =
       new HashMap<>();
 
-  private final Map<TaskListId, TaskQueue<PollForDecisionTaskResponse>> decisionTaskLists =
+  private final Map<TaskListId, BlockingQueue<PollForDecisionTaskResponse>> decisionTaskLists =
       new HashMap<>();
 
   private final SelfAdvancingTimer timerService =
@@ -213,14 +214,14 @@ class TestWorkflowStoreImpl implements TestWorkflowStore {
                   ? decisionTask.getTaskListId().getTaskListName()
                   : attributes.getWorkerTaskList().getName());
 
-      TaskQueue<PollForDecisionTaskResponse> decisionsQueue = getDecisionTaskListQueue(id);
+      BlockingQueue<PollForDecisionTaskResponse> decisionsQueue = getDecisionTaskListQueue(id);
       decisionsQueue.add(decisionTask.getTask());
     }
 
     List<ActivityTask> activityTasks = ctx.getActivityTasks();
     if (activityTasks != null) {
       for (ActivityTask activityTask : activityTasks) {
-        TaskQueue<PollForActivityTaskResponse> activitiesQueue =
+        BlockingQueue<PollForActivityTaskResponse> activitiesQueue =
             getActivityTaskListQueue(activityTask.getTaskListId());
         activitiesQueue.add(activityTask.getTask());
       }
@@ -261,26 +262,31 @@ class TestWorkflowStoreImpl implements TestWorkflowStore {
     timerService.schedule(delay, r, "registerDelayedCallback");
   }
 
-  private TaskQueue<PollForActivityTaskResponse> getActivityTaskListQueue(TaskListId taskListId) {
+  private BlockingQueue<PollForActivityTaskResponse> getActivityTaskListQueue(
+      TaskListId taskListId) {
     lock.lock();
     try {
-      TaskQueue<PollForActivityTaskResponse> activitiesQueue = activityTaskLists.get(taskListId);
-      if (activitiesQueue == null) {
-        activitiesQueue = new TaskQueue<>();
-        activityTaskLists.put(taskListId, activitiesQueue);
+      {
+        BlockingQueue<PollForActivityTaskResponse> activitiesQueue =
+            activityTaskLists.get(taskListId);
+        if (activitiesQueue == null) {
+          activitiesQueue = new LinkedBlockingQueue<>();
+          activityTaskLists.put(taskListId, activitiesQueue);
+        }
+        return activitiesQueue;
       }
-      return activitiesQueue;
     } finally {
       lock.unlock();
     }
   }
 
-  private TaskQueue<PollForDecisionTaskResponse> getDecisionTaskListQueue(TaskListId taskListId) {
+  private BlockingQueue<PollForDecisionTaskResponse> getDecisionTaskListQueue(
+      TaskListId taskListId) {
     lock.lock();
     try {
-      TaskQueue<PollForDecisionTaskResponse> decisionsQueue = decisionTaskLists.get(taskListId);
+      BlockingQueue<PollForDecisionTaskResponse> decisionsQueue = decisionTaskLists.get(taskListId);
       if (decisionsQueue == null) {
-        decisionsQueue = new TaskQueue<>();
+        decisionsQueue = new LinkedBlockingQueue<>();
         decisionTaskLists.put(taskListId, decisionsQueue);
       }
       return decisionsQueue;
@@ -290,19 +296,23 @@ class TestWorkflowStoreImpl implements TestWorkflowStore {
   }
 
   @Override
-  public Future<PollForDecisionTaskResponse> pollForDecisionTask(
-      PollForDecisionTaskRequest pollRequest) {
+  public PollForDecisionTaskResponse pollForDecisionTask(PollForDecisionTaskRequest pollRequest)
+      throws InterruptedException {
     TaskListId taskListId =
         new TaskListId(pollRequest.getDomain(), pollRequest.getTaskList().getName());
-    return getDecisionTaskListQueue(taskListId).poll();
+    BlockingQueue<PollForDecisionTaskResponse> decisionsQueue =
+        getDecisionTaskListQueue(taskListId);
+    return decisionsQueue.take();
   }
 
   @Override
-  public Future<PollForActivityTaskResponse> pollForActivityTask(
-      PollForActivityTaskRequest pollRequest) {
+  public PollForActivityTaskResponse pollForActivityTask(PollForActivityTaskRequest pollRequest)
+      throws InterruptedException {
     TaskListId taskListId =
         new TaskListId(pollRequest.getDomain(), pollRequest.getTaskList().getName());
-    return getActivityTaskListQueue(taskListId).poll();
+    BlockingQueue<PollForActivityTaskResponse> activityTaskQueue =
+        getActivityTaskListQueue(taskListId);
+    return activityTaskQueue.take();
   }
 
   @Override
@@ -323,7 +333,7 @@ class TestWorkflowStoreImpl implements TestWorkflowStore {
     } finally {
       lock.unlock();
     }
-    TaskQueue<PollForDecisionTaskResponse> decisionsQueue = getDecisionTaskListQueue(taskList);
+    BlockingQueue<PollForDecisionTaskResponse> decisionsQueue = getDecisionTaskListQueue(taskList);
     decisionsQueue.add(task);
   }
 

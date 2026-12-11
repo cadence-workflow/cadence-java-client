@@ -55,7 +55,7 @@ final class PollTaskExecutor<T> implements ShutdownableTaskExecutor<T> {
                     0,
                     options.getTaskExecutorThreadPoolSize(),
                     1,
-                    TimeUnit.MINUTES,
+                    TimeUnit.SECONDS,
                     new SynchronousQueue<>()));
     taskExecutor.setThreadFactory(
         new ExecutorThreadFactory(

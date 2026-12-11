@@ -21,7 +21,6 @@ import com.uber.cadence.internal.worker.PollerOptions;
 import com.uber.cadence.workflow.WorkflowInterceptor;
 import io.opentracing.Tracer;
 import io.opentracing.noop.NoopTracerFactory;
-import java.time.Duration;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -54,11 +53,8 @@ public final class WorkerOptions {
     private PollerOptions activityPollerOptions;
     private PollerOptions workflowPollerOptions;
     private Function<WorkflowInterceptor, WorkflowInterceptor> interceptorFactory = (n) -> n;
-    private Duration stickyTaskListScheduleToStartTimeout;
     // by default NoopTracer
     private Tracer tracer = NoopTracerFactory.create();
-    private String identity;
-    private String uniqueIdentity;
 
     private Builder() {}
 
@@ -72,10 +68,7 @@ public final class WorkerOptions {
       this.activityPollerOptions = options.activityPollerOptions;
       this.workflowPollerOptions = options.workflowPollerOptions;
       this.interceptorFactory = options.interceptorFactory;
-      this.stickyTaskListScheduleToStartTimeout = options.stickyTaskListScheduleToStartTimeout;
       this.tracer = options.tracer;
-      this.identity = options.identity;
-      this.uniqueIdentity = options.uniqueIdentity;
     }
 
     /** Maximum number of activities started per second. Default is 0 which means unlimited. */
@@ -158,37 +151,6 @@ public final class WorkerOptions {
       return this;
     }
 
-    /**
-     * Timeout for sticky decision task to be picked up by the host assigned to it. Once it times
-     * out then it can be picked up by any worker. If not set, falls back to {@link
-     * WorkerFactoryOptions#getStickyTaskScheduleToStartTimeout()}, which itself defaults to 5
-     * seconds.
-     */
-    public Builder setStickyTaskListScheduleToStartTimeout(
-        Duration stickyTaskListScheduleToStartTimeout) {
-      this.stickyTaskListScheduleToStartTimeout = stickyTaskListScheduleToStartTimeout;
-      return this;
-    }
-
-    /**
-     * Optional: Overrides the identity this worker uses when polling and responding to the Cadence
-     * service. Defaults to the client's identity.
-     */
-    public Builder setIdentity(String identity) {
-      this.identity = identity;
-      return this;
-    }
-
-    /**
-     * Optional: Sets a unique identity for this worker, used verbatim as its sticky tasklist name.
-     * Must be unique per worker instance, or sticky decision tasks can be routed to the wrong
-     * worker. Default is the resolved identity plus a random UUID.
-     */
-    public Builder setUniqueIdentity(String uniqueIdentity) {
-      this.uniqueIdentity = uniqueIdentity;
-      return this;
-    }
-
     public WorkerOptions build() {
       return new WorkerOptions(
           workerActivitiesPerSecond,
@@ -199,10 +161,7 @@ public final class WorkerOptions {
           activityPollerOptions,
           workflowPollerOptions,
           interceptorFactory,
-          tracer,
-          stickyTaskListScheduleToStartTimeout,
-          identity,
-          uniqueIdentity);
+          tracer);
     }
   }
 
@@ -215,9 +174,6 @@ public final class WorkerOptions {
   private final PollerOptions workflowPollerOptions;
   private final Function<WorkflowInterceptor, WorkflowInterceptor> interceptorFactory;
   private final Tracer tracer;
-  private final Duration stickyTaskListScheduleToStartTimeout;
-  private final String identity;
-  private final String uniqueIdentity;
 
   private WorkerOptions(
       double workerActivitiesPerSecond,
@@ -228,10 +184,7 @@ public final class WorkerOptions {
       PollerOptions activityPollerOptions,
       PollerOptions workflowPollerOptions,
       Function<WorkflowInterceptor, WorkflowInterceptor> interceptorFactory,
-      Tracer tracer,
-      Duration stickyTaskListScheduleToStartTimeout,
-      String identity,
-      String uniqueIdentity) {
+      Tracer tracer) {
     this.workerActivitiesPerSecond = workerActivitiesPerSecond;
     this.maxConcurrentActivityExecutionSize = maxConcurrentActivityExecutionSize;
     this.maxConcurrentWorkflowExecutionSize = maxConcurrentWorkflowExecutionSize;
@@ -241,9 +194,6 @@ public final class WorkerOptions {
     this.workflowPollerOptions = workflowPollerOptions;
     this.interceptorFactory = interceptorFactory;
     this.tracer = tracer;
-    this.stickyTaskListScheduleToStartTimeout = stickyTaskListScheduleToStartTimeout;
-    this.identity = identity;
-    this.uniqueIdentity = uniqueIdentity;
   }
 
   public double getWorkerActivitiesPerSecond() {
@@ -282,18 +232,6 @@ public final class WorkerOptions {
     return tracer;
   }
 
-  public Duration getStickyTaskListScheduleToStartTimeout() {
-    return stickyTaskListScheduleToStartTimeout;
-  }
-
-  public String getIdentity() {
-    return identity;
-  }
-
-  public String getUniqueIdentity() {
-    return uniqueIdentity;
-  }
-
   @Override
   public String toString() {
     return "WorkerOptions{"
@@ -311,12 +249,6 @@ public final class WorkerOptions {
         + activityPollerOptions
         + ", workflowPollerOptions="
         + workflowPollerOptions
-        + ", stickyTaskListScheduleToStartTimeout="
-        + stickyTaskListScheduleToStartTimeout
-        + ", identity="
-        + identity
-        + ", uniqueIdentity="
-        + uniqueIdentity
         + '}';
   }
 }
