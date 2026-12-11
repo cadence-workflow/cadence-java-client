@@ -38,14 +38,15 @@ import com.uber.cadence.StartWorkflowExecutionResponse;
 import com.uber.cadence.WorkflowType;
 import com.uber.cadence.common.RetryOptions;
 import com.uber.cadence.converter.JsonDataConverter;
+import com.uber.cadence.internal.common.CheckedExceptionWrapper;
 import com.uber.cadence.internal.common.SignalWithStartWorkflowExecutionParameters;
 import com.uber.cadence.internal.common.StartWorkflowExecutionParameters;
-import com.uber.cadence.serviceclient.AsyncMethodCallback;
 import com.uber.cadence.serviceclient.ClientOptions;
 import com.uber.cadence.serviceclient.IWorkflowService;
 import com.uber.m3.tally.NoopScope;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import org.apache.thrift.async.AsyncMethodCallback;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -114,7 +115,7 @@ public class GenericWorkflowClientExternalImplTest {
       client.startWorkflow(startParameters());
       fail("Expected busy error");
     } catch (RuntimeException expected) {
-      assertSame(busy, expected);
+      assertSame(busy, CheckedExceptionWrapper.unwrap(expected));
     }
     verify(service).StartWorkflowExecution(any());
   }
