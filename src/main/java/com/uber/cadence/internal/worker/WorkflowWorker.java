@@ -29,6 +29,7 @@ import com.uber.cadence.RespondDecisionTaskCompletedResponse;
 import com.uber.cadence.RespondDecisionTaskFailedRequest;
 import com.uber.cadence.RespondQueryTaskCompletedRequest;
 import com.uber.cadence.ScheduleActivityTaskDecisionAttributes;
+import com.uber.cadence.TaskListKind;
 import com.uber.cadence.WorkflowExecution;
 import com.uber.cadence.WorkflowExecutionStartedEventAttributes;
 import com.uber.cadence.WorkflowQuery;
@@ -50,17 +51,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.locks.Lock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.apache.thrift.TException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
-public final class WorkflowWorker extends SuspendableWorkerBase {
-
-  private static final Logger log = LoggerFactory.getLogger(WorkflowWorker.class);
+public final class WorkflowWorker extends SuspendableWorkerBase
+    implements Consumer<PollForDecisionTaskResponse> {
 
   private static final String POLL_THREAD_NAME_PREFIX = "Workflow Poller taskList=";
   private final DecisionTaskHandler handler;
@@ -71,7 +69,7 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
   private final String stickyTaskListName;
   private final WorkflowRunLockManager runLocks = new WorkflowRunLockManager();
   private final Function<Task, Boolean> ldaTaskPoller;
-  private PollTaskExecutor<DecisionTask> pollTaskExecutor;
+  private PollTaskExecutor<PollForDecisionTaskResponse> pollTaskExecutor;
 
   public WorkflowWorker(
       IWorkflowService service,
@@ -96,27 +94,14 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
                   POLL_THREAD_NAME_PREFIX + "\"" + taskList + "\", domain=\"" + domain + "\"")
               .build();
     }
-    // ensure at least 2 poll threads
-    if (pollerOptions.getPollThreadCount() < 2 && stickyTaskListName != null) {
-      pollerOptions = PollerOptions.newBuilder(pollerOptions).setPollThreadCount(2).build();
-    }
     this.options = SingleWorkerOptions.newBuilder(options).setPollerOptions(pollerOptions).build();
   }
 
   @Override
   public void start() {
     if (handler.isAnyTypeSupported()) {
-      Semaphore decisionTaskExecutorSemaphore =
-          new Semaphore(options.getTaskExecutorThreadPoolSize());
-
       pollTaskExecutor =
           new PollTaskExecutor<>(domain, taskList, options, new TaskHandlerImpl(handler));
-
-      // Create sticky queue balancer
-      StickyQueueBalancer stickyQueueBalancer =
-          new StickyQueueBalancer(
-              options.getPollerOptions().getPollThreadCount(), stickyTaskListName != null);
-
       SuspendableWorker poller =
           new Poller<>(
               options.getIdentity(),
@@ -124,18 +109,15 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
                   service,
                   domain,
                   taskList,
-                  stickyTaskListName,
+                  TaskListKind.NORMAL,
                   options.getMetricsScope(),
-                  options.getIdentity(),
-                  decisionTaskExecutorSemaphore,
-                  stickyQueueBalancer),
+                  options.getIdentity()),
               pollTaskExecutor,
               options.getPollerOptions(),
               options.getMetricsScope(),
               options.getExecutorWrapper());
       poller.start();
       setPoller(poller);
-
       options.getMetricsScope().counter(MetricsType.WORKER_START_COUNTER).inc(1);
     }
   }
@@ -203,7 +185,13 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
     throw new RuntimeException("Query returned wrong response: " + result);
   }
 
-  private class TaskHandlerImpl implements PollTaskExecutor.TaskHandler<DecisionTask> {
+  @Override
+  public void accept(PollForDecisionTaskResponse pollForDecisionTaskResponse) {
+    pollTaskExecutor.process(pollForDecisionTaskResponse);
+  }
+
+  private class TaskHandlerImpl
+      implements PollTaskExecutor.TaskHandler<PollForDecisionTaskResponse> {
 
     final DecisionTaskHandler handler;
 
@@ -212,21 +200,19 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
     }
 
     @Override
-    public void handle(DecisionTask task) throws Exception {
-      PollForDecisionTaskResponse response = task.getResponse();
+    public void handle(PollForDecisionTaskResponse task) throws Exception {
       Scope metricsScope =
           options
               .getMetricsScope()
-              .tagged(
-                  ImmutableMap.of(MetricsTag.WORKFLOW_TYPE, response.getWorkflowType().getName()));
+              .tagged(ImmutableMap.of(MetricsTag.WORKFLOW_TYPE, task.getWorkflowType().getName()));
 
-      MDC.put(LoggerTag.WORKFLOW_ID, response.getWorkflowExecution().getWorkflowId());
-      MDC.put(LoggerTag.WORKFLOW_TYPE, response.getWorkflowType().getName());
-      MDC.put(LoggerTag.RUN_ID, response.getWorkflowExecution().getRunId());
+      MDC.put(LoggerTag.WORKFLOW_ID, task.getWorkflowExecution().getWorkflowId());
+      MDC.put(LoggerTag.WORKFLOW_TYPE, task.getWorkflowType().getName());
+      MDC.put(LoggerTag.RUN_ID, task.getWorkflowExecution().getRunId());
 
       Lock runLock = null;
       if (!Strings.isNullOrEmpty(stickyTaskListName)) {
-        runLock = runLocks.getLockForLocking(response.getWorkflowExecution().getRunId());
+        runLock = runLocks.getLockForLocking(task.getWorkflowExecution().getRunId());
         runLock.lock();
       }
 
@@ -236,7 +222,7 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
                 metricsScope,
                 MetricsType.DECISION_EXECUTION_LATENCY,
                 HistogramBuckets.DEFAULT_1MS_100S);
-        DecisionTaskHandler.Result handlerResponse = handler.handleDecisionTask(response);
+        DecisionTaskHandler.Result response = handler.handleDecisionTask(task);
         sw.stop();
 
         sw =
@@ -244,7 +230,7 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
                 metricsScope,
                 MetricsType.DECISION_RESPONSE_LATENCY,
                 HistogramBuckets.DEFAULT_1MS_100S);
-        sendReply(service, response, handlerResponse);
+        sendReply(service, task, response);
         sw.stop();
 
         metricsScope.counter(MetricsType.DECISION_TASK_COMPLETED_COUNTER).inc(1);
@@ -253,17 +239,15 @@ public final class WorkflowWorker extends SuspendableWorkerBase {
         MDC.remove(LoggerTag.WORKFLOW_TYPE);
         MDC.remove(LoggerTag.RUN_ID);
 
-        task.getCompletionCallback().apply();
-
         if (runLock != null) {
-          runLocks.unlock(response.getWorkflowExecution().getRunId());
+          runLocks.unlock(task.getWorkflowExecution().getRunId());
         }
       }
     }
 
     @Override
-    public Throwable wrapFailure(DecisionTask task, Throwable failure) {
-      WorkflowExecution execution = task.getResponse().getWorkflowExecution();
+    public Throwable wrapFailure(PollForDecisionTaskResponse task, Throwable failure) {
+      WorkflowExecution execution = task.getWorkflowExecution();
       return new RuntimeException(
           "Failure processing decision task. WorkflowID="
               + execution.getWorkflowId()
