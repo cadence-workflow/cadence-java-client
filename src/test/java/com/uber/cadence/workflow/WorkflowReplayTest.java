@@ -14,6 +14,9 @@
  */
 package com.uber.cadence.workflow;
 
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
 import com.uber.cadence.testing.WorkflowReplayer;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -95,6 +98,24 @@ public class WorkflowReplayTest {
   public void testGetVersionAdded() throws Exception {
     WorkflowReplayer.replayWorkflowExecutionFromResource(
         "testGetVersionHistory.json", WorkflowTest.TestGetVersionAddedImpl.class);
+  }
+
+  /**
+   * Tests that an execution still on the default version fails at getVersion once the code dropped
+   * support for it, instead of proceeding.
+   */
+  @Test
+  public void testGetVersionDefaultNotSupported() {
+    Exception e =
+        assertThrows(
+            Exception.class,
+            () ->
+                WorkflowReplayer.replayWorkflowExecutionFromResource(
+                    "testGetVersionHistory.json",
+                    WorkflowTest.TestGetVersionDefaultNotSupportedImpl.class));
+    String expected =
+        "Version -1 of changeID cid2 is not supported. Supported version is between 1 and 2.";
+    assertTrue(e.getMessage(), e.getMessage().contains(expected));
   }
 
   @Test

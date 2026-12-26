@@ -23,6 +23,7 @@ import static org.mockito.Mockito.*;
 import com.uber.cadence.converter.DataConverter;
 import com.uber.cadence.converter.JsonDataConverter;
 import com.uber.cadence.workflow.GetVersionOptions;
+import com.uber.cadence.workflow.Workflow;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import org.junit.Before;
@@ -188,6 +189,52 @@ public class ClockDecisionContextVersionOptionsTest {
     assertEquals(
         "Version 3 of changeID change1 is not supported. Supported version is between 4 and 5.",
         e.getMessage());
+  }
+
+  @Test
+  public void testDefaultVersionTooOldThrowsVersionMismatchError() {
+    // Replaying a history with no marker for the change, on code that dropped the default.
+    context.setReplaying(true);
+    assertDefaultVersionTooOld();
+
+    // The default version is now cached. Later calls fail the same way, in replay and after it.
+    assertDefaultVersionTooOld();
+    context.setReplaying(false);
+    assertDefaultVersionTooOld();
+  }
+
+  @Test
+  public void testDefaultVersionReturnedDuringAndAfterReplayWhenSupported() {
+    context.setReplaying(true);
+    assertDefaultVersionReturned();
+    assertDefaultVersionReturned();
+    context.setReplaying(false);
+    assertDefaultVersionReturned();
+  }
+
+  @Test
+  public void testCachedDefaultVersionValidatedAgainstRangeOfEachCall() {
+    context.setReplaying(true);
+    assertDefaultVersionReturned();
+    assertDefaultVersionTooOld();
+  }
+
+  private void assertDefaultVersionReturned() {
+    ClockDecisionContext.GetVersionResult result =
+        context.getVersion("change1", converter, Workflow.DEFAULT_VERSION, 2, null);
+    assertEquals(Workflow.DEFAULT_VERSION, result.getVersion());
+    assertFalse(result.shouldUpdateCadenceChangeVersion());
+  }
+
+  private void assertDefaultVersionTooOld() {
+    VersionMismatchError e =
+        assertThrows(
+            VersionMismatchError.class, () -> context.getVersion("change1", converter, 1, 2, null));
+    assertEquals(VersionMismatchError.Type.TOO_OLD, e.getType());
+    assertEquals("change1", e.getChangeId());
+    assertEquals(Workflow.DEFAULT_VERSION, e.getVersion());
+    assertEquals(1, e.getMinSupported());
+    assertEquals(2, e.getMaxSupported());
   }
 
   @Test

@@ -4714,6 +4714,18 @@ public class WorkflowTest {
     }
   }
 
+  public static class TestGetVersionDefaultNotSupportedImpl implements TestWorkflow1 {
+
+    @Override
+    public String execute(String taskList) {
+      // history has no marker for cid2, and the DEFAULT_VERSION branch is removed
+      Workflow.getVersion("cid2", 1, 2);
+      TestActivities testActivities =
+          Workflow.newActivityStub(TestActivities.class, newActivityOptions1(taskList));
+      return "hello" + testActivities.activity1(1);
+    }
+  }
+
   public interface DeterminismFailingWorkflow {
 
     @WorkflowMethod

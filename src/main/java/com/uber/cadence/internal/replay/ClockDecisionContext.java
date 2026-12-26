@@ -380,35 +380,19 @@ public final class ClockDecisionContext {
     }
 
     Integer version = versionMap.get(changeId);
-    if (version != null) {
-      validateVersion(changeId, version, minSupported, maxSupported);
-      return new GetVersionResult(version, isNewlyAdded, searchAttributesForChangeVersion);
+    if (version == null) {
+      // Nothing is stored on the first call in replay when history has no marker for the changeId:
+      // the execution passed this point before the change was versioned.
+      version =
+          result.getStoredData().isPresent()
+              ? converter.fromData(result.getStoredData().get(), Integer.class, Integer.class)
+              : WorkflowInternal.DEFAULT_VERSION;
     }
-
-    if (!result.getStoredData().isPresent()) {
-      return new GetVersionResult(
-          WorkflowInternal.DEFAULT_VERSION, false, searchAttributesForChangeVersion);
-    }
-    version = converter.fromData(result.getStoredData().get(), Integer.class, Integer.class);
     validateVersion(changeId, version, minSupported, maxSupported);
     return new GetVersionResult(version, isNewlyAdded, searchAttributesForChangeVersion);
   }
 
   private void validateVersion(String changeID, int version, int minSupported, int maxSupported) {
-    // TODO: DEFAULT_VERSION (-1) should not skip this check. Workflow.getVersion documents that
-    // raising minSupported above Workflow.DEFAULT_VERSION must fail an execution still on the
-    // default version, and the Go client does that: on replay with no marker it uses DefaultVersion
-    // and then validates it, so -1 with minSupported > -1 is a too-old mismatch.
-    //
-    // This early return is pre-existing (added in #463 so a replay and the following call return
-    // the same -1). It means TOO_OLD can never fire for the default version. The same hole is at
-    // lines 388-391, where a missing marker returns DEFAULT_VERSION before validateVersion runs.
-    // Out of scope here, but this PR does not detect the too-old case Go reports.
-    // Address after https://github.com/cadence-workflow/cadence-java-client/issues/1127 is
-    // resolved
-    if (version == WorkflowInternal.DEFAULT_VERSION) {
-      return;
-    }
     if (version > maxSupported) {
       throw new VersionMismatchError(
           VersionMismatchError.Type.TOO_NEW, changeID, version, minSupported, maxSupported);

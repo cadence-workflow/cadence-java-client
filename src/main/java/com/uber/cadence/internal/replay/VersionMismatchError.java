@@ -34,8 +34,9 @@ public final class VersionMismatchError extends Error {
      */
     TOO_NEW("toonew"),
     /**
-     * The workflow code dropped support for a version that is still recorded in a running workflow.
-     * This is a bug in the workflow code.
+     * The workflow code dropped support for a version that a running workflow is still on, either
+     * recorded in its history or the default version when there is no record. This is a bug in the
+     * workflow code.
      */
     TOO_OLD("tooold");
 
