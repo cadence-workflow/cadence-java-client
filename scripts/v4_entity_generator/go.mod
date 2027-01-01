@@ -6,5 +6,5 @@ require go.uber.org/thriftrw v1.34.0
 
 require (
 	golang.org/x/net v0.54.0
-	golang.org/x/text v0.37.0 // indirect
+	golang.org/x/text v0.39.0 // indirect
 )
